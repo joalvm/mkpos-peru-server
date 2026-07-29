@@ -23,3 +23,7 @@ COMMENT ON INDEX cash.ix_cash_movements__cash_session_id IS 'Índice de FK: movi
 
 CREATE INDEX ix_cash_movements__user_id ON cash.cash_movements (user_id);
 COMMENT ON INDEX cash.ix_cash_movements__user_id IS 'Índice de FK: auditoría de ingresos/retiros por usuario.';
+
+CREATE UNIQUE INDEX ux_cash_movements__reverse_per_movement
+    ON cash.cash_movements (reverses_cash_movement_id) WHERE reverses_cash_movement_id IS NOT NULL;
+COMMENT ON INDEX cash.ux_cash_movements__reverse_per_movement IS 'Un movimiento de caja se revierte a lo sumo UNA vez (idempotencia semántica); sirve además como índice de la FK.';

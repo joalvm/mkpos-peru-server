@@ -2,7 +2,7 @@
 -- schemas.sql — Esquemas de PostgreSQL: uno por dominio del sistema.
 -- Convención del proyecto: NINGUNA tabla vive en public. public queda solo
 -- para extensiones y funciones de infraestructura transversal
--- (public.set_updated_at / public.set_updated_seq). Toda referencia SQL
+-- (public.set_updated_at / public.forbid_change). Toda referencia SQL
 -- (DDL, queries de sqlc, seeds) va SIEMPRE calificada esquema.tabla: nada
 -- depende del search_path.
 -- La numeración de archivos en tables/, triggers/ e indexes/ sigue a estos
@@ -35,7 +35,7 @@ COMMENT ON SCHEMA sales IS
 
 CREATE SCHEMA inventory;
 COMMENT ON SCHEMA inventory IS
-    'Inventario: kardex (stock_movements, libro mayor del stock), conteos físicos y la vista derivada stock_levels.';
+    'Inventario: kardex (stock_movements, libro mayor del stock), la proyección warehouse_stock (saldo vivo por almacén, mantenida por trigger), conteos físicos y la vista de verificación stock_levels.';
 
 CREATE SCHEMA cash;
 COMMENT ON SCHEMA cash IS
@@ -47,7 +47,7 @@ COMMENT ON SCHEMA purchases IS
 
 CREATE SCHEMA sync;
 COMMENT ON SCHEMA sync IS
-    'Infraestructura de sincronización con las terminales: log de ingesta idempotente y el reloj lógico sync_seq del pull.';
+    'Infraestructura de sincronización con las terminales: changefeed del pull (reloj lógico seq), log de ingesta idempotente del push, epoch del servidor e idempotencia de mutaciones del panel.';
 
 CREATE SCHEMA reports;
 COMMENT ON SCHEMA reports IS

@@ -1,6 +1,6 @@
 -- =============================================================================
 -- triggers/12_notifications.sql — Triggers de notificaciones.
--- Sin updated_seq: la campanita no se sincroniza al POS.
+-- Sin track_change: la campanita no se publica en el changefeed del POS.
 -- =============================================================================
 
 CREATE TRIGGER trg_notifications__set_updated_at

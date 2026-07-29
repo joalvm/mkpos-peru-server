@@ -1,6 +1,6 @@
 -- =============================================================================
 -- triggers/11_reports.sql — Triggers de reportes en segundo plano.
--- Sin updated_seq: los reportes no se sincronizan al POS.
+-- Sin track_change: los reportes no se publican en el changefeed del POS.
 -- =============================================================================
 
 CREATE TRIGGER trg_reports__set_updated_at

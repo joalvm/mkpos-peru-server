@@ -104,7 +104,7 @@ GET  /sales?branch_id&from&to&status&terminal_id · GET /sales/{id}  (sales.read
 GET  /cash-sessions?branch_id&from&to&open= · GET /cash-sessions/{id}  (cash.read;
                                                ?open=true = abiertas ahora — dashboards)
 GET  /reports/sales-daily|top-products|cash-differences|margin      (reports.read)
-POST /sync/push · GET /sync/pull?cursor=      (RequireTerminal, scopes sync)
+POST /sync/events · GET /sync/changes?cursor= (RequireTerminal, scopes sync)
 POST/GET /reports · GET /reports/{id}[,/download]  (reports.read; T17 — exports pesados async; los 4 reportes de T9 SIGUEN síncronos)
 GET  /notifications?unread_only= · GET /notifications/unread-count   (RequireUser; T16 — cada quien SOLO las suyas)
 POST /notifications/{id}/read · POST /notifications/read-all         (RequireUser; T16)
@@ -121,7 +121,7 @@ Soft delete = PATCH `is_active:false`. Sin DELETE físico en ningún recurso.
 ## Tareas
 
 ### T1 — Bootstrap
-`go mod init github.com/mkpos-peru/server`. docker-compose.yml: servicio `db`
+`go mod init github.com/joalvm/mkpos-peru-server`. docker-compose.yml: servicio `db`
 postgres:18-alpine, user/pass/db `mkpos`, puerto 5432, volumen pgdata +
 `./database:/database:ro`, healthcheck pg_isready. `.env.example` con todas las
 MKPOS_* documentadas (JWT key vacía = autogenerar en dev a `.jwtkey` gitignored).
@@ -268,7 +268,8 @@ Particularidades:
   base_unit p.ej. "Unidad"/"Kilo", factor 1, is_sellable, default venta y
   compra; exige `sale_price_cents` del body → price_cents). Precios viven en
   presentaciones: PATCH de la presentación (catálogo es estado vigente, no
-  ledger); updated_seq avanza solo (trigger) → POS lo verá en pull. Barcodes:
+  ledger); el trigger publica la fila en `sync.changefeed` → POS la verá en
+  el próximo pull. Barcodes:
   alta/baja por endpoints anidados; baja = is_active:false (sync necesita la
   fila). Unicidad global del barcode violada → 409 diciendo QUÉ producto lo tiene.
 - `GET /products/barcode-lookup?barcode=`: proxy server→Open Food Facts
@@ -276,10 +277,10 @@ Particularidades:
   User-Agent propio). Respuesta `{found, name?, brand?, quantity?, category_hint?}`;
   red caída o 404 → `{found:false}` (JAMÁS bloquea alta manual). Sin caché ni
   imágenes (PROYECTO § 11).
-- settings: GET/PATCH business_settings (singleton). PATCH is_formalized:true
-  exige ruc y legal_name presentes (422 si no) — la activación REAL del cálculo
-  la hace el POS al ver el flag por pull. `icbper_cents` editable (≥ 0; tarifa
-  legal sube cada año).
+- settings: GET/PATCH business_settings (singleton: trade_name, legal_name?,
+  ruc?, receipt_footer?). ruc con formato inválido (≠ 11 dígitos) → 422.
+  SIN switch fiscal ni tarifas de impuestos en v1: la capacidad fiscal llega
+  completa con f3-pse (columnas aditivas + endpoints nuevos).
 Tests por recurso: crear ok, validación 422, permiso 403, unique 409,
 paginación page/per_page estable (orden determinista; misma fila no aparece
 en dos páginas), soft-delete oculta de listados default (`?include_inactive=`
@@ -344,7 +345,7 @@ cuadran a mano contra seeds dev; ?open= devuelve solo abiertas.
 DoD: suite verde.
 
 ### T10 — Sync push (idempotente) ★corazón
-`POST /sync/push` (RequireTerminal) body `{events:[{event_id, event_type,
+`POST /sync/events` (RequireTerminal) body `{events:[{event_id, event_type,
 occurred_at, payload}]}` máx 100, orden del array respetado, secuencial.
 Respuesta por evento `{event_id, status: applied|duplicate|error, message?}`.
 Por evento UNA tx: `INSERT sync.sync_ingest_log ON CONFLICT (event_id) DO
@@ -362,29 +363,33 @@ Tests: mismo evento 2× → duplicate sin doble stock; batch 10 con el #3 malo �
 icbper_cents ≠ Σ items → error; presentación que no pertenece al product →
 error; movimiento VENTA = −(quantity × factor) en unidad base; void →
 ANULADA + contra-movimientos; customer nuevo se crea, existente se reusa
-(mismo doc 2 terminales); tax>0 o icbper>0 con is_formalized=false → error.
+(mismo doc 2 terminales); tax_cents>0 o icbper_cents>0 → error (v1 sin
+capacidad fiscal: SIEMPRE 0; el cálculo se activa recién con f3-pse).
 DoD: suite verde (la más completa del repo).
 
 ### T11 — Sync pull
-`GET /sync/pull?cursor=N` (RequireTerminal) →
+`GET /sync/changes?cursor=N&limit=M` (RequireTerminal) — contrato EXACTO en
+INDEX § sync; este endpoint lo implementa, no lo redefine. Respuesta:
 ```
-{ cursor: M,
-  business_settings: {...} | null,          // si cambió (updated_seq > N)
-  branches[], warehouses[],                  // solo la branch del JWT y SU almacén
-                                             // (branches.warehouse_id)
-  users[],                                   // id, full_name, username, pin_hash,
-                                             // is_active, updated_seq — JAMÁS password_hash
-  product_categories[], brands[], products[],
-  product_presentations[], product_barcodes[],
-  customers[],                               // filas updated_seq > N
-  rbac: {roles[], permissions[], role_permissions[], user_roles[]},  // snapshot COMPLETO siempre
-  has_more: bool }                           // límite 500 filas/tabla; POS re-pide
+{ next_cursor, server_epoch,
+  changes: [ { table_name, row_id, seq, data:{...} } ],
+      // filas de sync.changefeed con seq > cursor, ORDER BY seq ASC,
+      // límite GLOBAL (default 500). Una entrada por entidad (estado
+      // vigente); no hay historial.
+  rbac: { roles[], permissions[], role_permissions[], user_roles[] } }
+      // snapshot COMPLETO en CADA pull (RBAC no viaja por changefeed)
 ```
-users filtrado: solo usuarios con algún rol en la branch del JWT o global.
-Tests: producto editado aparece con cursor viejo y no con nuevo; barcode nuevo
-y presentación con precio cambiado llegan; PIN cambiado llega; password_hash
-ausente en JSON (test explícito); rbac completo siempre; has_more funciona
-con 600 productos.
+- `data` = fila publicada completa. users: id, full_name, username, pin_hash,
+  is_active — JAMÁS password_hash ni datos de contacto. warehouse_stock:
+  row_id `"warehouse_id:product_id"` + quantity. Terminals NO se publica.
+- Alcance por terminal: branches/warehouses = solo la branch del JWT y su
+  almacén; users y user_roles = con algún rol en esa branch o global;
+  catálogo, customers y business_settings = globales.
+Tests: producto editado aparece con cursor viejo y no con el nuevo; barcode
+nuevo y presentación con precio cambiado llegan; PIN cambiado llega;
+password_hash ausente en JSON (test explícito); rbac completo siempre; con
+600 cambios la página corta en `limit` y el siguiente cursor trae el resto;
+VENTA aplicada por push publica warehouse_stock en el changefeed.
 DoD: suite verde.
 
 ### T12 — Endurecimiento

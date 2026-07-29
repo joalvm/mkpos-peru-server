@@ -11,7 +11,7 @@ escritorio de cada tienda, el panel web de administración y la app móvil de
 la dueña (repo `apps`).
 
 > **Toda la documentación del proyecto vive en el repo
-> [`mkpos-peru/docs`](https://github.com/mkpos-peru/docs)** (`docs/PROYECTO.md`
+> [`joalvm/mkpos-peru-docs`](https://github.com/joalvm/mkpos-peru-docs)** (`docs/PROYECTO.md`
 > es el documento maestro único). Este repo se trabaja clonado dentro de ese
 > workspace — ver PROYECTO.md § 9.
 

@@ -5,6 +5,13 @@
 -- deja de importar. ON DELETE RESTRICT por regla: nada operativo se borra en
 -- cascada; la única excepción documentada es la cadena de rotación de
 -- refresh_tokens (SET NULL). Toda FK tiene su índice en indexes/.
+--
+-- Tablas SIN FK a propósito (cada una lo explica en su COMMENT):
+--   · logs.*                — telemetría particionada de alta escritura.
+--   · access.audit_events   — registro forense; sobrevive a todo.
+--   · sync.ingest_failures  — registro forense de rechazos del push.
+--   · sync.idempotency_keys — caché durable con TTL, no dominio.
+--   · sync.changefeed       — row_id es texto polimórfico (uuid o clave compuesta).
 -- =============================================================================
 
 -- --- 01. Organización ---------------------------------------------------------
@@ -81,7 +88,9 @@ ALTER TABLE sales.sales
     ADD CONSTRAINT fk_sales__customer_id
         FOREIGN KEY (customer_id) REFERENCES customers.customers (id) ON DELETE RESTRICT,
     ADD CONSTRAINT fk_sales__voided_by
-        FOREIGN KEY (voided_by) REFERENCES access.users (id) ON DELETE RESTRICT;
+        FOREIGN KEY (voided_by) REFERENCES access.users (id) ON DELETE RESTRICT,
+    ADD CONSTRAINT fk_sales__discount_authorized_by
+        FOREIGN KEY (discount_authorized_by) REFERENCES access.users (id) ON DELETE RESTRICT;
 
 ALTER TABLE sales.sale_items
     ADD CONSTRAINT fk_sale_items__sale_id
@@ -112,8 +121,16 @@ ALTER TABLE inventory.stock_movements
         FOREIGN KEY (purchase_item_id) REFERENCES purchases.purchase_items (id) ON DELETE RESTRICT,
     ADD CONSTRAINT fk_stock_movements__inventory_count_item_id
         FOREIGN KEY (inventory_count_item_id) REFERENCES inventory.inventory_count_items (id) ON DELETE RESTRICT,
+    ADD CONSTRAINT fk_stock_movements__corrects_movement_id
+        FOREIGN KEY (corrects_movement_id) REFERENCES inventory.stock_movements (id) ON DELETE RESTRICT,
     ADD CONSTRAINT fk_stock_movements__user_id
         FOREIGN KEY (user_id) REFERENCES access.users (id) ON DELETE RESTRICT;
+
+ALTER TABLE inventory.warehouse_stock
+    ADD CONSTRAINT fk_warehouse_stock__warehouse_id
+        FOREIGN KEY (warehouse_id) REFERENCES org.warehouses (id) ON DELETE RESTRICT,
+    ADD CONSTRAINT fk_warehouse_stock__product_id
+        FOREIGN KEY (product_id) REFERENCES catalog.products (id) ON DELETE RESTRICT;
 
 ALTER TABLE inventory.inventory_counts
     ADD CONSTRAINT fk_inventory_counts__warehouse_id
@@ -147,11 +164,15 @@ ALTER TABLE cash.cash_movements
     ADD CONSTRAINT fk_cash_movements__cash_session_id
         FOREIGN KEY (cash_session_id) REFERENCES cash.cash_sessions (id) ON DELETE RESTRICT,
     ADD CONSTRAINT fk_cash_movements__user_id
-        FOREIGN KEY (user_id) REFERENCES access.users (id) ON DELETE RESTRICT;
+        FOREIGN KEY (user_id) REFERENCES access.users (id) ON DELETE RESTRICT,
+    ADD CONSTRAINT fk_cash_movements__reverses_cash_movement_id
+        FOREIGN KEY (reverses_cash_movement_id) REFERENCES cash.cash_movements (id) ON DELETE RESTRICT;
 
 -- --- 09. Compras --------------------------------------------------------------
 
 ALTER TABLE purchases.purchases
+    ADD CONSTRAINT fk_purchases__branch_id
+        FOREIGN KEY (branch_id) REFERENCES org.branches (id) ON DELETE RESTRICT,
     ADD CONSTRAINT fk_purchases__warehouse_id
         FOREIGN KEY (warehouse_id) REFERENCES org.warehouses (id) ON DELETE RESTRICT,
     ADD CONSTRAINT fk_purchases__supplier_id
@@ -168,6 +189,8 @@ ALTER TABLE purchases.purchase_items
         FOREIGN KEY (product_presentation_id) REFERENCES catalog.product_presentations (id) ON DELETE RESTRICT;
 
 -- --- 10. Sincronización -------------------------------------------------------
+-- Solo sync_ingest_log lleva FK; el resto del dominio es infraestructura sin
+-- FK a propósito (ver cabecera).
 
 ALTER TABLE sync.sync_ingest_log
     ADD CONSTRAINT fk_sync_ingest_log__terminal_id
@@ -186,7 +209,7 @@ ALTER TABLE notifications.notifications
         FOREIGN KEY (user_id) REFERENCES access.users (id) ON DELETE RESTRICT;
 
 -- --- 13. Logs -------------------------------------------------------------------
--- A propósito SIN claves foráneas (única excepción del esquema): son tablas
--- particionadas de telemetría de alta escritura y retención corta; la
--- correlación core ↔ satélites es por request_id (mismo UUID) y la garantiza
--- el writer del server, no una constraint. Ver tables/13_logs.sql.
+-- A propósito SIN claves foráneas: son tablas particionadas de telemetría de
+-- alta escritura y retención corta; la correlación core ↔ satélites es por
+-- request_id (mismo UUID) y la garantiza el writer del server, no una
+-- constraint. Ver tables/13_logs.sql.

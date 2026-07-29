@@ -8,9 +8,6 @@ COMMENT ON INDEX access.ux_users__username IS 'Username único sin distinción d
 CREATE UNIQUE INDEX ux_users__email ON access.users (lower(email)) WHERE email IS NOT NULL;
 COMMENT ON INDEX access.ux_users__email IS 'Email único (cuando existe), sin distinción de mayúsculas.';
 
-CREATE INDEX ix_users__updated_seq ON access.users (updated_seq);
-COMMENT ON INDEX access.ix_users__updated_seq IS 'Escaneo por cursor del pull de sync.';
-
 CREATE UNIQUE INDEX ux_roles__code ON access.roles (code);
 COMMENT ON INDEX access.ux_roles__code IS 'Código de rol único (PROPIETARIO, ENCARGADO, CAJERO…).';
 
@@ -37,6 +34,9 @@ COMMENT ON INDEX access.ux_refresh_tokens__token_hash IS 'Búsqueda del token pr
 CREATE INDEX ix_refresh_tokens__user_id ON access.refresh_tokens (user_id);
 COMMENT ON INDEX access.ix_refresh_tokens__user_id IS 'Índice de FK: listar/revocar sesiones de un usuario.';
 
+CREATE INDEX ix_refresh_tokens__family_id ON access.refresh_tokens (family_id);
+COMMENT ON INDEX access.ix_refresh_tokens__family_id IS 'Revocación en bloque de la familia completa al detectar reuso de un token rotado.';
+
 CREATE INDEX ix_refresh_tokens__replaced_by_id ON access.refresh_tokens (replaced_by_id)
     WHERE replaced_by_id IS NOT NULL;
 COMMENT ON INDEX access.ix_refresh_tokens__replaced_by_id IS 'Índice de FK: recorrer la cadena de rotación al detectar reuso.';
@@ -44,3 +44,13 @@ COMMENT ON INDEX access.ix_refresh_tokens__replaced_by_id IS 'Índice de FK: rec
 CREATE INDEX ix_refresh_tokens__active_expiry ON access.refresh_tokens (expires_at)
     WHERE revoked_at IS NULL;
 COMMENT ON INDEX access.ix_refresh_tokens__active_expiry IS 'Limpieza periódica de tokens vigentes ya expirados.';
+
+CREATE INDEX ix_audit_events__created_at ON access.audit_events (created_at);
+COMMENT ON INDEX access.ix_audit_events__created_at IS 'Línea de tiempo de auditoría (listados por fecha).';
+
+CREATE INDEX ix_audit_events__actor_user_id ON access.audit_events (actor_user_id)
+    WHERE actor_user_id IS NOT NULL;
+COMMENT ON INDEX access.ix_audit_events__actor_user_id IS 'Qué hizo un usuario; parcial (NULL = acción del sistema). Sin FK a propósito: el registro es forense.';
+
+CREATE INDEX ix_audit_events__subject ON access.audit_events (subject_type, subject_id);
+COMMENT ON INDEX access.ix_audit_events__subject IS 'Historial de auditoría de una entidad concreta (p. ej. un usuario o una terminal).';

@@ -26,7 +26,7 @@
 -- 2. Extensiones
 \ir extensions.sql
 
--- 3. Secuencias (sync.sync_seq: la usan los DEFAULT de tables/)
+-- 3. Secuencias (sync.changefeed_seq: solo la consume sync.next_changefeed_seq())
 \ir sequences.sql
 
 -- 4. Enums (un archivo por tipo, cada uno en el esquema de su dominio)
@@ -62,7 +62,9 @@
 -- 6. Relaciones (TODAS las FK del esquema; logs sin FK a propósito)
 \ir tables/99_relations.sql
 
--- 7. Funciones de infraestructura (public.set_updated_* y particiones de logs)
+-- 7. Funciones de infraestructura (updated_at, changefeed, proyección de
+--    stock, guardas genéricas y particiones de logs); las funciones guarda de
+--    UN solo dominio viven junto a su trigger en triggers/NN_*.sql
 \ir functions.sql
 
 -- 8. Triggers por dominio
@@ -75,6 +77,7 @@
 \ir triggers/07_inventory.sql
 \ir triggers/08_cash.sql
 \ir triggers/09_purchases.sql
+\ir triggers/10_sync.sql
 \ir triggers/11_reports.sql
 \ir triggers/12_notifications.sql
 

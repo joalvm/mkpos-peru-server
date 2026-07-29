@@ -1,7 +1,7 @@
 -- =============================================================================
 -- tables/09_purchases.sql — Proveedores y compras de mercadería.
 -- Las compras entran por PRESENTACIONES (caja x24, saco 50 kg) y el stock
--- ingresa convertido a unidad base (cantidad × factor).
+-- ingresa convertido a unidad base ENTERA (cantidad × factor).
 -- Las FK viven en tables/99_relations.sql.
 -- =============================================================================
 
@@ -35,6 +35,7 @@ COMMENT ON COLUMN purchases.suppliers.updated_at IS 'Fecha de última modificaci
 
 CREATE TABLE purchases.purchases (
     id               uuid            NOT NULL DEFAULT uuidv7(),
+    branch_id        uuid            NOT NULL,
     warehouse_id     uuid            NOT NULL,
     supplier_id      uuid            NULL,
     kind             purchases.purchase_kind   NOT NULL,
@@ -69,18 +70,19 @@ CREATE TABLE purchases.purchases (
 );
 
 COMMENT ON TABLE purchases.purchases IS
-    'Compras de mercadería. MAYORISTA: se compra y recibe en el acto (nace RECIBIDA, proveedor opcional). DISTRIBUIDORA: pedido que llega días después (PEDIDA → RECIBIDA | CANCELADA, proveedor obligatorio). Pasar a RECIBIDA genera los movimientos de stock COMPRA (en unidad base: cantidad × factor de cada línea).';
+    'Compras de mercadería. MAYORISTA: se compra y recibe en el acto (nace RECIBIDA, proveedor opcional). DISTRIBUIDORA: pedido que llega días después (PEDIDA → RECIBIDA | CANCELADA, proveedor obligatorio). Una compra se recibe UNA sola vez y RECIBIDA es terminal e inmutable; como la entrega real puede diferir del pedido, receive acepta cantidades finales por ítem (lo que de verdad llegó) y en la misma transacción genera los stock_movements COMPRA (cantidad × factor, unidad base) y recalcula products.cost_cents. Recepciones parciales, cuentas por pagar y devoluciones a proveedor NO existen en v1: un error tras recibir se corrige en el stock con AJUSTE anotado.';
 COMMENT ON COLUMN purchases.purchases.id IS 'Identificador único (UUIDv7).';
-COMMENT ON COLUMN purchases.purchases.warehouse_id IS 'Almacén donde entra la mercadería (por defecto el asignado a la sucursal que compra: branches.warehouse_id).';
+COMMENT ON COLUMN purchases.purchases.branch_id IS 'Sucursal que compra y PAGA: la dueña financiera del gasto en los reportes. Estable aunque el almacén sea compartido entre tiendas (el gasto no puede colgar del almacén: sería de nadie).';
+COMMENT ON COLUMN purchases.purchases.warehouse_id IS 'Almacén donde entra la mercadería (por defecto el asignado a la sucursal compradora: branches.warehouse_id).';
 COMMENT ON COLUMN purchases.purchases.supplier_id IS 'Proveedor; obligatorio para DISTRIBUIDORA (CHECK), opcional para MAYORISTA.';
 COMMENT ON COLUMN purchases.purchases.kind IS 'Modalidad de compra: MAYORISTA o DISTRIBUIDORA; define el ciclo de estados permitido.';
-COMMENT ON COLUMN purchases.purchases.status IS 'Estado del ciclo de vida; solo el paso a RECIBIDA ingresa stock.';
-COMMENT ON COLUMN purchases.purchases.doc_reference IS 'Referencia del documento del proveedor (nro. de factura o guía) para conciliar; opcional.';
+COMMENT ON COLUMN purchases.purchases.status IS 'Estado del ciclo de vida; solo el paso a RECIBIDA ingresa stock, y es terminal.';
+COMMENT ON COLUMN purchases.purchases.doc_reference IS 'Referencia del documento del proveedor (nro. de factura o guía) para conciliar; opcional. Único junto con supplier_id (índice parcial): el mismo comprobante del mismo proveedor no se registra dos veces.';
 COMMENT ON COLUMN purchases.purchases.ordered_at IS 'Fecha del pedido; obligatoria para DISTRIBUIDORA, NULL para MAYORISTA (no hay pedido previo).';
 COMMENT ON COLUMN purchases.purchases.received_at IS 'Fecha de recepción de la mercadería; NOT NULL exactamente cuando status = RECIBIDA (CHECK).';
 COMMENT ON COLUMN purchases.purchases.total_cents IS 'Costo total de la mercadería en céntimos (Σ purchase_items.total_cents, mantenido por la aplicación). NO incluye la percepción.';
-COMMENT ON COLUMN purchases.purchases.perception_cents IS 'Percepción de IGV cobrada por el proveedor en el comprobante (Régimen de Percepciones SUNAT: típico 2 % en gaseosas/agua/cerveza comprada a distribuidoras). Se registra aparte del costo: pagado = total + percepción; al formalizarse el negocio es crédito aplicable contra el IGV. 0 si el comprobante no trae percepción.';
-COMMENT ON COLUMN purchases.purchases.note IS 'Observación libre (condiciones, faltantes, motivo de cancelación).';
+COMMENT ON COLUMN purchases.purchases.perception_cents IS 'Percepción de IGV cobrada por el proveedor en el comprobante (Régimen de Percepciones SUNAT: típico 2 % en gaseosas/agua/cerveza de distribuidoras). Se registra aparte del costo: pagado = total + percepción. Es un PAGO A CUENTA del IGV del comprador (no crédito fiscal), relevante recién con la formalización (F3). 0 si el comprobante no trae percepción.';
+COMMENT ON COLUMN purchases.purchases.note IS 'Observación libre (condiciones, faltantes vs pedido, motivo de cancelación).';
 COMMENT ON COLUMN purchases.purchases.created_by IS 'Usuario que registró la compra.';
 COMMENT ON COLUMN purchases.purchases.created_at IS 'Fecha de creación del registro.';
 COMMENT ON COLUMN purchases.purchases.updated_at IS 'Fecha de última modificación (mantenida por trigger).';
@@ -92,7 +94,7 @@ CREATE TABLE purchases.purchase_items (
     product_id              uuid          NOT NULL,
     product_presentation_id uuid          NOT NULL,
     presentation_name       text          NOT NULL,
-    factor                  numeric(10,3) NOT NULL,
+    factor                  bigint        NOT NULL,
     quantity                numeric(10,3) NOT NULL,
     unit_cost_cents         bigint        NOT NULL,
     total_cents             bigint        NOT NULL,
@@ -101,18 +103,19 @@ CREATE TABLE purchases.purchase_items (
     CONSTRAINT pk_purchase_items PRIMARY KEY (id),
     CONSTRAINT ck_purchase_items__quantity_positive CHECK (quantity > 0),
     CONSTRAINT ck_purchase_items__factor_positive CHECK (factor > 0),
+    CONSTRAINT ck_purchase_items__stock_integer CHECK ((quantity * factor) % 1 = 0),
     CONSTRAINT ck_purchase_items__costs_non_negative CHECK (unit_cost_cents >= 0 AND total_cents >= 0)
 );
 
 COMMENT ON TABLE purchases.purchase_items IS
-    'Líneas de una compra: qué presentaciones (caja x24, saco 50 kg), cuántas y a qué costo. Es la fuente del costo real histórico; el costo de referencia por unidad base (products.cost_cents = unit_cost ÷ factor) lo recalcula la aplicación al recibir. El stock ingresa en unidad base: cantidad × factor.';
+    'Líneas de una compra: qué presentaciones (caja x24, saco 50 kg), cuántas y a qué costo. Es la fuente del costo real histórico; el costo de referencia por unidad base (products.cost_cents = unit_cost ÷ factor) lo recalcula la aplicación al recibir. El stock ingresa en unidad base ENTERA: cantidad × factor (CHECK). En receive, quantity es la cantidad FINAL recibida (puede diferir de la pedida).';
 COMMENT ON COLUMN purchases.purchase_items.id IS 'Identificador único (UUIDv7).';
 COMMENT ON COLUMN purchases.purchase_items.purchase_id IS 'Compra a la que pertenece la línea.';
 COMMENT ON COLUMN purchases.purchase_items.product_id IS 'Producto comprado.';
 COMMENT ON COLUMN purchases.purchase_items.product_presentation_id IS 'Presentación comprada (caja, saco, plancha); su factor queda además congelado en esta fila.';
 COMMENT ON COLUMN purchases.purchase_items.presentation_name IS 'Nombre de la presentación al momento de comprar (snapshot: "Caja x 24").';
-COMMENT ON COLUMN purchases.purchase_items.factor IS 'Unidades base por presentación al momento de comprar (snapshot): el stock ingresado fue cantidad × factor y esa aritmética histórica no cambia si la presentación se redefine.';
-COMMENT ON COLUMN purchases.purchase_items.quantity IS 'Cantidad de presentaciones compradas (2 cajas, 1.5 sacos); admite fracciones.';
+COMMENT ON COLUMN purchases.purchase_items.factor IS 'Unidades base ENTERAS por presentación al momento de comprar (snapshot): el stock ingresado fue cantidad × factor y esa aritmética histórica no cambia si la presentación se redefine.';
+COMMENT ON COLUMN purchases.purchase_items.quantity IS 'Cantidad de presentaciones compradas (2 cajas, 1.5 sacos de 50 kg = 75000 G); admite fracciones con el mismo invariante entero que las ventas (CHECK: cantidad × factor entera).';
 COMMENT ON COLUMN purchases.purchase_items.unit_cost_cents IS 'Costo pagado por presentación, en céntimos.';
 COMMENT ON COLUMN purchases.purchase_items.total_cents IS 'Costo total de la línea en céntimos: cantidad × costo unitario, redondeado por la regla canónica única.';
 COMMENT ON COLUMN purchases.purchase_items.created_at IS 'Fecha de creación del registro.';
